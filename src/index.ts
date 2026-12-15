@@ -187,6 +187,11 @@ class ProviderImpl implements AIAgentProvider {
       registry.getProvider<LogIngester>("ai", "log-ingester") ?? null;
   }
 
+  dispose(): void {
+    this.sessions.clear();
+    this.logIngester = null;
+  }
+
   async createSession(config: AISessionConfig): Promise<AISession> {
     const id =
       (config.providerConfig?.["sessionId"] as string) || crypto.randomUUID();
@@ -553,50 +558,55 @@ function createPrereqsRoutes() {
 const PLUGIN_NAME = PROVIDER_NAME;
 const PLUGIN_VERSION = "1.0.0";
 
-const provider = new ProviderImpl();
-
-const lifecycle = createLifecycleHooks({
-  name: PLUGIN_NAME,
-  telemetryEventName: "ai.provider.ready",
-  onInit: (hostServices: HostServices) => {
-    provider.setHostServices(hostServices);
-    new TelemetryEmitter(PLUGIN_NAME, PLUGIN_VERSION, hostServices).emit(
-      "ai.provider.ready",
-      { provider: PLUGIN_NAME },
-    );
-  },
-  onShutdown: () => {
-    for (const [id] of (provider as ProviderImpl)["sessions"]) {
-      provider.destroySession(id).catch(() => {});
-    }
-  },
-});
-
 type GooseVibePlugin = VibePlugin & {
   providers?: { ai?: AIAgentProvider };
 };
 
-export const createPlugin = (_ctx: ProfileContext): GooseVibePlugin => ({
-  capabilities: {
-    secrets: "read",
-    subprocess: true,
-    gateway: false,
-    telemetry: true,
-  },
-  name: PLUGIN_NAME,
-  version: PLUGIN_VERSION,
-  description: `${DISPLAY} AI agent provider for VibeControls`,
-  tags: ["provider", "integration"],
-  apiPrefix: API_PREFIX,
-  prerequisites: [
-    {
-      name: CLI_COMMAND,
-      kind: CLI_INSTALL_KIND,
-      requiresSudo: false,
+export const createPlugin = (_ctx: ProfileContext): GooseVibePlugin => {
+  const provider = new ProviderImpl();
+
+  const lifecycle = createLifecycleHooks({
+    name: PLUGIN_NAME,
+    telemetryEventName: "ai.provider.ready",
+    onInit: (hostServices: HostServices) => {
+      provider.setHostServices(hostServices);
+      new TelemetryEmitter(PLUGIN_NAME, PLUGIN_VERSION, hostServices).emit(
+        "ai.provider.ready",
+        { provider: PLUGIN_NAME },
+      );
     },
-  ],
-  providers: { ai: provider },
-  createRoutes: () => createPrereqsRoutes(),
-  onServerStart: lifecycle.onServerStart,
-  onServerStop: lifecycle.onServerStop,
-});
+    onShutdown: async () => {
+      await Promise.all(
+        Array.from(provider["sessions"].keys()).map((id) =>
+          provider.destroySession(id).catch(() => {}),
+        ),
+      );
+      provider.dispose();
+    },
+  });
+
+  return {
+    capabilities: {
+      secrets: "read",
+      subprocess: true,
+      gateway: false,
+      telemetry: true,
+    },
+    name: PLUGIN_NAME,
+    version: PLUGIN_VERSION,
+    description: `${DISPLAY} AI agent provider for VibeControls`,
+    tags: ["provider", "integration"],
+    apiPrefix: API_PREFIX,
+    prerequisites: [
+      {
+        name: CLI_COMMAND,
+        kind: CLI_INSTALL_KIND,
+        requiresSudo: false,
+      },
+    ],
+    providers: { ai: provider },
+    createRoutes: () => createPrereqsRoutes(),
+    onServerStart: lifecycle.onServerStart,
+    onServerStop: lifecycle.onServerStop,
+  };
+};
